@@ -9,8 +9,6 @@
 #include <sys/resource.h>
 #include <time.h>
 
-/* ---------- utilidades ------------------------------------------------ */
-
 static double now_sec(void)
 {
     struct timespec ts;
@@ -25,8 +23,6 @@ static long minor_faults(void)
     return ru.ru_minflt;
 }
 
-/* xorshift64*: determinístico => as 3 variantes executam EXATAMENTE as
- * mesmas operações e o checksum final deve ser idêntico. */
 static inline uint64_t rng_next(uint64_t *s)
 {
     uint64_t x = *s;
@@ -38,10 +34,6 @@ static inline unsigned rnd(uint64_t *s, unsigned n)
 {
     return (unsigned)((rng_next(s) >> 32) % n);
 }
-
-/* ===================================================================== */
-/*  demo                                                                 */
-/* ===================================================================== */
 
 static void demo(void)
 {
@@ -74,10 +66,6 @@ static void demo(void)
     printf("mem_verify -> %d\n", mem_verify(&m));
     mem_destroy(&m);
 }
-
-/* ===================================================================== */
-/*  teste de correção (aleatório + verificação de invariantes)           */
-/* ===================================================================== */
 
 static int self_test(void)
 {
@@ -132,18 +120,7 @@ static int self_test(void)
     return bad;
 }
 
-/* ===================================================================== */
-/*  benchmark                                                            */
-/* ===================================================================== */
-
 #define NPHASE 5
-static const char *PHASE[NPHASE] = {
-    "criacao + init do pool",
-    "preenchimento (NEXT)",
-    "churn alloc/free (NEXT)",
-    "varreduras BEST/WORST/stats",
-    "defrag START/END/OPT"
-};
 
 typedef struct {
     double   phase[NPHASE];
@@ -165,12 +142,10 @@ static int run_workload(page_mode pm, size_t mem_size, int nblocks, bench_result
     double t[NPHASE + 1];
     long f0 = minor_faults();
 
-    /* 0) criação */
     t[0] = now_sec();
     if (mem_create(&m, mem_size, nblocks, pm) != 0) { free(alive); return -1; }
     t[1] = now_sec();
 
-    /* 1) preenchimento: NEXT-fit => cada alocação é O(1) amortizado */
     for (int id = 0; id < nblocks; id++) {
         size_t sz = 64 + rnd(&seed, 257);
         if (mem_alloc(&m, id, sz, ALLOC_NEXT) >= 0) alive[id] = 1;
@@ -178,7 +153,6 @@ static int run_workload(page_mode pm, size_t mem_size, int nblocks, bench_result
     }
     t[2] = now_sec();
 
-    /* 2) churn: alterna aleatoriamente alloc/free => lista e nós se embaralham */
     for (long i = 0; i < 2L * nblocks; i++) {
         int id = (int)rnd(&seed, (unsigned)nblocks);
         if (alive[id]) { mem_free(&m, id); alive[id] = 0; }
@@ -190,7 +164,6 @@ static int run_workload(page_mode pm, size_t mem_size, int nblocks, bench_result
     }
     t[3] = now_sec();
 
-    /* 3) varreduras completas da lista (BEST/WORST percorrem tudo) */
     unsigned long acc = 0;
     for (int i = 0; i < 100; i++) {
         int id, tries = 0;
@@ -207,7 +180,6 @@ static int run_workload(page_mode pm, size_t mem_size, int nblocks, bench_result
     }
     t[4] = now_sec();
 
-    /* 4) defrag: memmove sobre toda a memória simulada + varredura da lista */
     long moved = 0;
     moved += (long)mem_defrag(&m, DEFRAG_TO_START);
     for (int r = 0; r < 3; r++) {
@@ -223,7 +195,6 @@ static int run_workload(page_mode pm, size_t mem_size, int nblocks, bench_result
     for (int i = 0; i < NPHASE; i++) res->phase[i] = t[i + 1] - t[i];
     res->total = t[5] - t[0];
 
-    /* checksum + verificação (fora da medição) */
     uint64_t h = 1469598103934665603ULL;
     for (const bloco *n = m.head.next; n != &m.tail; n = n->next) {
         h = (h ^ n->ini) * 1099511628211ULL;
@@ -244,17 +215,13 @@ static int benchmark(size_t mem_mb, int nblocks, int reps)
 {
     const size_t mem_size = mem_mb << 20;
     const page_mode modes[3] = { PAGES_4K, PAGES_THP, PAGES_HUGETLB };
-    double avg_total[3] = {0}, best_total[3] = {0}, avg_phase[3][NPHASE] = {{0}};
+    double avg_phase[3][NPHASE] = {{0}};
     long   avg_faults[3] = {0};
-    uint64_t chk[3] = {0};
-    int    ok[3] = {0};
+    int    status = 0;
 
     size_t region_mb = (mem_size + (size_t)nblocks * (sizeof(bloco) + sizeof(bloco *))) >> 20;
-    printf("=== Benchmark do Simulador de Alocacao de Memoria ===\n");
-    printf("memoria simulada: %zu MB | blocos max: %d | repeticoes: %d | regiao total ~%zu MB\n",
-           mem_mb, nblocks, reps, region_mb + 2);
-    printf("(HugeTLB precisa de ~%zu paginas de 2MB reservadas em vm.nr_hugepages)\n\n",
-           region_mb / 2 + 2);
+    printf("memoria simulada: %zu MB | blocos max: %d | repeticoes: %d\n \n",
+           mem_mb, nblocks, reps);
 
     for (int k = 0; k < 3; k++) {
         double sum = 0, best = 1e300;
@@ -263,8 +230,10 @@ static int benchmark(size_t mem_mb, int nblocks, int reps)
 
         for (int rep = 0; rep < reps; rep++) {
             if (run_workload(modes[k], mem_size, nblocks, &r) != 0) {
-                if (rep == 0)
-                    printf("[%-22s] INDISPONIVEL: %s\n", page_mode_name(modes[k]), strerror(errno));
+                if (rep == 0){
+                    status = 1;
+                    printf("%-22s INDISPONIVEL: %s\n", page_mode_name(modes[k]), strerror(errno));
+                }
                 break;
             }
             done++;
@@ -272,54 +241,21 @@ static int benchmark(size_t mem_mb, int nblocks, int reps)
             if (r.total < best) best = r.total;
             for (int p = 0; p < NPHASE; p++) avg_phase[k][p] += r.phase[p];
             avg_faults[k] += r.faults;
-            chk[k] = r.checksum;
-            printf("[%-22s] rep %d/%d: %.3f s  (page faults: %ld)\n",
-                   page_mode_name(modes[k]), rep + 1, reps, r.total, r.faults);
+            if (rep == reps -1){
+                printf("%-22s tempo total: %.3f s  (page faults: %ld)\n",
+                    page_mode_name(modes[k]), r.total, r.faults);
+            }
         }
         if (done == reps) {
-            ok[k] = 1;
-            avg_total[k] = sum / reps;
-            best_total[k] = best;
             avg_faults[k] /= reps;
             for (int p = 0; p < NPHASE; p++) avg_phase[k][p] /= reps;
         } else if (modes[k] == PAGES_HUGETLB && done == 0) {
-            printf("  dica: sudo sysctl -w vm.nr_hugepages=%zu   (ver README/instrucoes)\n",
+            printf("  sudo sysctl -w vm.nr_hugepages=%zu \n",
                    region_mb / 2 + 64);
         }
     }
-
-    /* ---- resultados ---- */
-    printf("\n=== Resultado (media de %d execucoes) ===\n", reps);
-    printf("%-26s %10s %10s %12s\n", "Variante", "media (s)", "melhor (s)", "page faults");
-    for (int k = 0; k < 3; k++)
-        if (ok[k])
-            printf("%-26s %10.3f %10.3f %12ld\n", page_mode_name(modes[k]),
-                   avg_total[k], best_total[k], avg_faults[k]);
-
-    printf("\nTempo por fase (media, s):\n%-30s", "fase");
-    for (int k = 0; k < 3; k++) if (ok[k]) printf(" %14.14s", page_mode_name(modes[k]));
-    putchar('\n');
-    for (int p = 0; p < NPHASE; p++) {
-        printf("%-30s", PHASE[p]);
-        for (int k = 0; k < 3; k++) if (ok[k]) printf(" %14.3f", avg_phase[k][p]);
-        putchar('\n');
-    }
-
-    if (!ok[0]) { puts("\nVersao normal falhou; nada para comparar."); return 1; }
-
-    printf("\n=== Comparacao com a versao normal (4KB) ===\n");
-    for (int k = 1; k < 3; k++) {
-        if (!ok[k]) continue;
-        double sp = avg_total[0] / avg_total[k];
-        double pct = (1.0 - avg_total[k] / avg_total[0]) * 100.0;
-        printf("%-26s speedup %.2fx | melhora de %+.1f%% (negativo = mais lento) | checksum %s\n",
-               page_mode_name(modes[k]), sp, pct,
-               chk[k] == chk[0] ? "identico (OK)" : "DIVERGENTE (!!)");
-    }
-    return 0;
+    return status;
 }
-
-/* ===================================================================== */
 
 int main(int argc, char **argv)
 {
