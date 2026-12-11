@@ -220,7 +220,7 @@ static int benchmark(size_t mem_mb, int nblocks, int reps)
     int    status = 0;
 
     size_t region_mb = (mem_size + (size_t)nblocks * (sizeof(bloco) + sizeof(bloco *))) >> 20;
-    printf("memoria simulada: %zu MB | blocos max: %d | repeticoes: %d\n \n",
+    printf("\n memoria simulada: %zu MB | blocos max: %d | repeticoes: %d\n \n",
            mem_mb, nblocks, reps);
 
     for (int k = 0; k < 3; k++) {
